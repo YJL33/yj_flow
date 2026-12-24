@@ -1045,7 +1045,7 @@
             16 格打擊板
             <span id="selectedPadBadge" class="pill">Pad 01 · Kick 808</span>
           </div>
-          <span class="pill" style="font-size:9px">鍵盤 1-4 / Q-R / A-F / Z-V</span>
+          <div style="display:flex;align-items:center;gap:6px"><button id="addPadBtn" class="btn sm accent-cyan">＋ 新增 Pad</button><span id="padCountPill" class="pill" style="font-size:9px">16 / 32</span></div>
         </div>
 
         <div id="padGrid" class="pad-grid"></div>
@@ -1073,6 +1073,8 @@
               <span id="waveInfo" class="pill">0.00s – 0.00s</span>
             </div>
             <div class="toggle-group">
+              <button id="exportPadBtn" class="btn sm accent-cyan" title="匯出此格最原始的完整錄音，不受 16 拍截斷且不套用編輯與效果">匯出此格 WAV</button>
+              <button id="deletePadBtn" class="btn sm danger" style="display:none" title="刪除自訂新增的打擊板">刪除</button>
               <button id="padNameBtn" class="btn sm">改名</button>
               <button id="padPreviewBtn" class="btn sm">試聽</button>
               <button id="padRevBtn" class="btn sm">反轉</button>
@@ -1329,6 +1331,7 @@
         '#ec4899','#f97316','#14b8a6','#eab308'
       ];
       const PAT_NAMES = ['A','B','C','D'];
+      const MAX_PADS = 32;
       const DEFAULT_NAMES = [
         'Kick 808','Punch Kick','Snare','Clap',
         'CH Hat','OH Hat','Rimshot','Tom Low',
@@ -1416,24 +1419,28 @@
         reverb: 0
       };
 
-      const pads = Array.from({ length: 16 }, (_, i) => ({
-        id: i,
-        name: DEFAULT_NAMES[i],
-        color: PAD_COLORS[i],
-        buffer: null,
-        revBuffer: null,
-        start: 0,
-        end: 1,
-        reverse: false,
-        pitch: 0,
-        volume: defaultPadVolume(i),
-        fadeIn: 0,
-        fadeOut: 0.012,
-        loop: false,
-        mute: false,
-        solo: false,
-        isCustom: false
-      }));
+      function createPadObject(i, isExtra = false) {
+        return {
+          id: i,
+          name: isExtra ? `Pad ${String(i + 1).padStart(2, '0')}` : (DEFAULT_NAMES[i] || `Pad ${String(i + 1).padStart(2, '0')}`),
+          color: PAD_COLORS[i % PAD_COLORS.length],
+          buffer: null,
+          revBuffer: null,
+          start: 0,
+          end: 1,
+          reverse: false,
+          pitch: 0,
+          volume: isExtra ? 1.0 : defaultPadVolume(i),
+          fadeIn: 0,
+          fadeOut: 0.012,
+          loop: false,
+          mute: false,
+          solo: false,
+          isCustom: isExtra
+        };
+      }
+
+      let pads = Array.from({ length: 16 }, (_, i) => createPadObject(i, false));
 
       // 4 patterns x 16 tracks x 16 steps + optional unquantized micro-timing offsets (-0.45..+0.45 of a 16th)
       let patterns = [];
@@ -1441,13 +1448,13 @@
 
       function createEmptyPatterns() {
         return Array.from({ length: 4 }, () =>
-          Array.from({ length: 16 }, () => Array(16).fill(false))
+          Array.from({ length: pads.length }, () => Array(16).fill(false))
         );
       }
 
       function createEmptyOffsets() {
         return Array.from({ length: 4 }, () =>
-          Array.from({ length: 16 }, () => Array(16).fill(0))
+          Array.from({ length: pads.length }, () => Array(16).fill(0))
         );
       }
 
@@ -1975,6 +1982,79 @@
         padFlashTimers.set(idx, tid);
       }
 
+      function updatePadCountPill() {
+        const pill = document.getElementById('padCountPill');
+        if (pill) pill.textContent = `${pads.length} / ${MAX_PADS}`;
+        const addBtn = document.getElementById('addPadBtn');
+        if (addBtn) addBtn.disabled = pads.length >= MAX_PADS;
+      }
+
+      function addNewPad() {
+        if (pads.length >= MAX_PADS) {
+          showToast(`最多支援 ${MAX_PADS} 格打擊板`, 'err');
+          return;
+        }
+        const idx = pads.length;
+        pads.push(createPadObject(idx, true));
+        for (let pat = 0; pat < 4; pat++) {
+          patterns[pat].push(Array(16).fill(false));
+          stepOffsets[pat].push(Array(16).fill(0));
+        }
+        selectedPad = idx;
+        renderPads();
+        renderSequencer();
+        renderMixer();
+        updateSelectedPadUI();
+        updatePadCountPill();
+        showToast(`已新增 Pad ${idx + 1}，可直接錄音或匯入音檔`);
+      }
+
+      function deleteSelectedPad() {
+        if (selectedPad < 16 || pads.length <= 16) {
+          showToast('預設 1–16 格打擊板不可刪除', 'err');
+          return;
+        }
+        if (isMicRecording && micTargetPad === selectedPad) {
+          stopActiveRecording();
+        }
+        const removedNum = selectedPad + 1;
+        stopLoop(selectedPad);
+        pads.splice(selectedPad, 1);
+        for (let pat = 0; pat < 4; pat++) {
+          patterns[pat].splice(selectedPad, 1);
+          stepOffsets[pat].splice(selectedPad, 1);
+        }
+        pads.forEach((p, i) => { p.id = i; });
+        if (selectedPad >= pads.length) selectedPad = pads.length - 1;
+        if (lastTriggeredPad >= pads.length) lastTriggeredPad = pads.length - 1;
+        renderPads();
+        renderSequencer();
+        renderMixer();
+        updateSelectedPadUI();
+        updatePadCountPill();
+        showToast(`已刪除 Pad ${removedNum}`);
+      }
+
+      function exportSelectedPadRaw() {
+        const pad = pads[selectedPad];
+        if (!pad || !pad.buffer) {
+          showToast('此打擊板目前沒有音檔，請先錄音或匯入', 'err');
+          return;
+        }
+        const blob = audioBufferToWavBlob(pad.buffer);
+        const safeName = (pad.name || `pad${selectedPad + 1}`).replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 24);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `yjflow-pad${String(selectedPad + 1).padStart(2, '0')}-${safeName}.wav`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        const durSec = pad.buffer.duration.toFixed(2);
+        showToast(`已匯出原始音檔「${pad.name}」（${durSec}s，未截斷、無效果）`);
+      }
+
       async function handlePadTrigger(idx, selectIt = true) {
         await ensureAudio();
         lastTriggeredPad = idx;
@@ -2036,8 +2116,8 @@
 
         if (step % 4 === 0) playMetronomeClick(time, step === 0);
 
-        for (let p = 0; p < 16; p++) {
-          if (patterns[patIdx][p][step]) {
+        for (let p = 0; p < pads.length; p++) {
+          if (patterns[patIdx][p] && patterns[patIdx][p][step]) {
             const offFrac = quantizeOn ? 0 : (stepOffsets[patIdx][p][step] || 0);
             const triggerTime = Math.max(audioCtx.currentTime, time + offFrac * secPer16th);
             triggerPadSound(p, triggerTime, false);
@@ -2303,7 +2383,7 @@
           btn.innerHTML = `
             <div class="pad-top">
               <span>${String(idx + 1).padStart(2, '0')}</span>
-              <span class="pad-key">${PAD_KEYS[idx].toUpperCase()}</span>
+              <span class="pad-key">${PAD_KEYS[idx] ? PAD_KEYS[idx].toUpperCase() : "—"}</span>
             </div>
             <div class="pad-name">${escapeHtml(pad.name)}</div>
             <div class="pad-bar"><div class="pad-bar-fill" style="width:${Math.min(100, pad.volume * 85)}%"></div></div>
@@ -2344,6 +2424,8 @@
         document.getElementById('padLoopBtn').classList.toggle('toggle-on', pad.loop);
         document.getElementById('padMuteBtn').classList.toggle('toggle-on', pad.mute);
         document.getElementById('padSoloBtn').classList.toggle('toggle-on', pad.solo);
+        const delBtn = document.getElementById('deletePadBtn');
+        if (delBtn) delBtn.style.display = selectedPad >= 16 ? 'inline-flex' : 'none';
 
         drawWaveform();
       }
@@ -3010,7 +3092,7 @@
 
         const baseName = srcPad.name.replace(/\s#\d+$/, '').slice(0, 10);
         points.forEach((pt, i) => {
-          const targetIdx = (selectedPad + i) % 16;
+          const targetIdx = (selectedPad + i) % pads.length;
           stopLoop(targetIdx);
           const tPad = pads[targetIdx];
           tPad.buffer = buf;
@@ -3151,8 +3233,8 @@
         chain.forEach((patIdx, bar) => {
           for (let s = 0; s < 16; s++) {
             const baseTime = (bar * 16 + s) * secPer16th;
-            for (let p = 0; p < 16; p++) {
-              if (patterns[patIdx][p][s]) {
+            for (let p = 0; p < pads.length; p++) {
+              if (patterns[patIdx][p] && patterns[patIdx][p][s]) {
                 const offFrac = quantizeOn ? 0 : (stepOffsets[patIdx][p][s] || 0);
                 const t = Math.max(0, baseTime + offFrac * secPer16th);
                 triggerPadSound(p, t, false, off, offDry);
@@ -3204,7 +3286,7 @@
         const bufToId = new Map();
         const padAudioRefs = [];
 
-        for (let i = 0; i < 16; i++) {
+        for (let i = 0; i < pads.length; i++) {
           const p = pads[i];
           if (p.isCustom && p.buffer) {
             if (!bufToId.has(p.buffer)) {
@@ -3221,7 +3303,8 @@
         }
 
         const payload = {
-          version: 2,
+          version: 3,
+          padCount: pads.length,
           bpm,
           masterVolume,
           currentPatternIdx,
@@ -3317,26 +3400,37 @@
             syncAllFxUI();
           }
 
+          const desiredPads = Math.max(
+            16,
+            Math.min(
+              MAX_PADS,
+              Number.isInteger(data.padCount)
+                ? data.padCount
+                : (Array.isArray(data.padsMeta) ? data.padsMeta.length : 16)
+            )
+          );
+          while (pads.length < desiredPads) pads.push(createPadObject(pads.length, true));
+          if (pads.length > desiredPads) pads.length = desiredPads;
+          if (selectedPad >= pads.length) selectedPad = pads.length - 1;
+
           if (Array.isArray(data.patterns) && data.patterns.length === 4) {
             patterns = data.patterns.map(pat =>
-              Array.isArray(pat) && pat.length === 16
-                ? pat.map(row =>
-                    Array.isArray(row) && row.length === 16
-                      ? row.map(Boolean)
-                      : Array(16).fill(false)
-                  )
-                : Array.from({ length: 16 }, () => Array(16).fill(false))
+              Array.from({ length: pads.length }, (_, rIdx) => {
+                const row = Array.isArray(pat) ? pat[rIdx] : null;
+                return Array.isArray(row) && row.length === 16 ? row.map(Boolean) : Array(16).fill(false);
+              })
             );
+          } else {
+            patterns = createEmptyPatterns();
           }
           if (Array.isArray(data.stepOffsets) && data.stepOffsets.length === 4) {
             stepOffsets = data.stepOffsets.map(pat =>
-              Array.isArray(pat) && pat.length === 16
-                ? pat.map(row =>
-                    Array.isArray(row) && row.length === 16
-                      ? row.map(v => clampNum(v, -0.45, 0.45, 0))
-                      : Array(16).fill(0)
-                  )
-                : Array.from({ length: 16 }, () => Array(16).fill(0))
+              Array.from({ length: pads.length }, (_, rIdx) => {
+                const row = Array.isArray(pat) ? pat[rIdx] : null;
+                return Array.isArray(row) && row.length === 16
+                  ? row.map(v => clampNum(v, -0.45, 0.45, 0))
+                  : Array(16).fill(0);
+              })
             );
           } else {
             stepOffsets = createEmptyOffsets();
@@ -3396,6 +3490,7 @@
 
           applyFxValues();
           updatePatternBtns();
+          updatePadCountPill();
           renderPads();
           renderSequencer();
           renderChain();
@@ -3482,8 +3577,11 @@
       document.getElementById('resetKitBtn').addEventListener('click', async () => {
         await ensureAudio();
         stopAllLoops();
+        pads = Array.from({ length: 16 }, (_, i) => createPadObject(i, false));
+        selectedPad = 0;
         await generateDefaultKit(true);
         loadDefaultBeat();
+        updatePadCountPill();
         songChain = [0, 0, 1, 0];
         chainPos = 0;
         currentPatternIdx = 0;
@@ -3555,6 +3653,9 @@
         }
         document.getElementById('renameModal').classList.remove('open');
       }
+      document.getElementById('addPadBtn').addEventListener('click', addNewPad);
+      document.getElementById('deletePadBtn').addEventListener('click', deleteSelectedPad);
+      document.getElementById('exportPadBtn').addEventListener('click', exportSelectedPadRaw);
       document.getElementById('padNameBtn').addEventListener('click', () => {
         const inp = document.getElementById('renameInput');
         inp.value = pads[selectedPad].name;
@@ -3652,8 +3753,8 @@
         showToast('已產生隨機 Hi-Hat 節奏');
       });
       document.getElementById('clearPatBtn').addEventListener('click', () => {
-        patterns[currentPatternIdx] = Array.from({ length: 16 }, () => Array(16).fill(false));
-        stepOffsets[currentPatternIdx] = Array.from({ length: 16 }, () => Array(16).fill(0));
+        patterns[currentPatternIdx] = Array.from({ length: pads.length }, () => Array(16).fill(false));
+        stepOffsets[currentPatternIdx] = Array.from({ length: pads.length }, () => Array(16).fill(0));
         renderSequencer();
         showToast(`已清空樂段 ${PAT_NAMES[currentPatternIdx]}`);
       });
@@ -3731,6 +3832,7 @@
       /* ========================
          Initial Render
       ======================== */
+      updatePadCountPill();
       renderPads();
       renderSequencer();
       renderChain();
