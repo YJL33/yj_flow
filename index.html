@@ -1056,6 +1056,7 @@
           <span id="recStatus" class="rec-status">● 錄音中... 再點一次停止</span>
           <button id="importBtn" class="btn">匯入音檔</button>
           <button id="openSliceBtn" class="btn accent-cyan">自動切片</button>
+          <button id="undoSliceBtn" class="btn sm" style="display:none" title="復原上一次自動切片">復原切片</button>
           <button id="resetKitBtn" class="btn sm">還原預設</button>
         </div>
         <input id="audioFileInput" class="hidden-input" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg" />
@@ -1261,6 +1262,17 @@
         <label for="sliceThresh">靈敏度門檻</label>
         <input id="sliceThresh" type="range" min="0.05" max="0.55" step="0.02" value="0.18" />
       </div>
+      <div class="modal-row">
+        <label for="sliceTargetMode">切片放置位置</label>
+        <select id="sliceTargetMode">
+          <option value="append" selected>新增到新 Pad（不覆蓋原本音色）</option>
+          <option value="empty">優先放進空白 Pad，不足再新增</option>
+          <option value="overwrite">從目前 Pad 開始覆蓋</option>
+        </select>
+      </div>
+      <div id="sliceHintText" style="font-size:11px;color:var(--accent-emerald)">
+        不會覆蓋原本任何打擊板，原始完整錄音也會保留。
+      </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
         <button id="runSliceBtn" class="btn accent-cyan">執行切片並分配</button>
       </div>
@@ -1418,6 +1430,7 @@
       let repeatTimer = null;
       let meterRafId = null;
       let pendingDupTarget = null;
+      let lastSliceSnapshot = null;
 
       const pendingTimers = new Set();
       const padFlashTimers = new Map();
@@ -3070,6 +3083,25 @@
       /* ========================
          Auto-Slice (Peak / Equal)
       ======================== */
+      function undoLastSlice() {
+        if (!lastSliceSnapshot) return;
+        stopAllLoops();
+        const snap = lastSliceSnapshot;
+        pads = snap.padsCopy.map(p => ({ ...p }));
+        patterns = snap.patternsCopy.map(pat => pat.map(row => [...row]));
+        stepOffsets = snap.offsetsCopy.map(pat => pat.map(row => [...row]));
+        selectedPad = Math.min(snap.prevSelectedPad, pads.length - 1);
+        lastSliceSnapshot = null;
+        const undoBtn = document.getElementById('undoSliceBtn');
+        if (undoBtn) undoBtn.style.display = 'none';
+        updatePadCountPill();
+        renderPads();
+        renderSequencer();
+        renderMixer();
+        updateSelectedPadUI();
+        showToast('已復原切片前的所有打擊板與編曲');
+      }
+
       function runAutoSlice() {
         const srcPad = pads[selectedPad];
         if (!srcPad.buffer) {
@@ -3134,9 +3166,59 @@
           }
         }
 
+        // Save snapshot for 1-click Undo
+        lastSliceSnapshot = {
+          prevPadCount: pads.length,
+          prevSelectedPad: selectedPad,
+          padsCopy: pads.map(p => ({ ...p })),
+          patternsCopy: patterns.map(pat => pat.map(row => [...row])),
+          offsetsCopy: stepOffsets.map(pat => pat.map(row => [...row]))
+        };
+
+        const targetMode = document.getElementById('sliceTargetMode').value;
         const baseName = srcPad.name.replace(/\s#\d+$/, '').slice(0, 10);
-        points.forEach((pt, i) => {
-          const targetIdx = (selectedPad + i) % pads.length;
+        const targetIndices = [];
+
+        if (targetMode === 'append') {
+          for (let i = 0; i < points.length; i++) {
+            if (pads.length >= MAX_PADS) break;
+            const newIdx = pads.length;
+            pads.push(createPadObject(newIdx, true));
+            for (let pat = 0; pat < 4; pat++) {
+              const st = getPatternSteps(pat);
+              patterns[pat].push(Array(st).fill(false));
+              stepOffsets[pat].push(Array(st).fill(0));
+            }
+            targetIndices.push(newIdx);
+          }
+        } else if (targetMode === 'empty') {
+          for (let i = 0; i < pads.length && targetIndices.length < points.length; i++) {
+            if (!pads[i].buffer) targetIndices.push(i);
+          }
+          while (targetIndices.length < points.length && pads.length < MAX_PADS) {
+            const newIdx = pads.length;
+            pads.push(createPadObject(newIdx, true));
+            for (let pat = 0; pat < 4; pat++) {
+              const st = getPatternSteps(pat);
+              patterns[pat].push(Array(st).fill(false));
+              stepOffsets[pat].push(Array(st).fill(0));
+            }
+            targetIndices.push(newIdx);
+          }
+        } else {
+          for (let i = 0; i < points.length; i++) {
+            targetIndices.push((selectedPad + i) % pads.length);
+          }
+        }
+
+        if (targetIndices.length === 0) {
+          showToast(`已達 ${MAX_PADS} 格上限，無法再新增切片 Pad（可先刪除多餘格子或改選覆蓋模式）`, 'err');
+          lastSliceSnapshot = null;
+          return;
+        }
+
+        targetIndices.forEach((targetIdx, i) => {
+          const pt = points[i];
           stopLoop(targetIdx);
           const tPad = pads[targetIdx];
           tPad.buffer = buf;
@@ -3144,19 +3226,31 @@
           tPad.start = Math.max(0, Math.min(0.995, pt.a));
           tPad.end = Math.min(1, Math.max(tPad.start + 0.005, pt.b));
           tPad.reverse = false;
+          tPad.mute = false;
           tPad.isCustom = true;
           tPad.name = `${baseName} #${i + 1}`;
         });
 
+        selectedPad = targetIndices[0];
+        updatePadCountPill();
         renderPads();
         renderSequencer();
         renderMixer();
         updateSelectedPadUI();
+        const undoBtn = document.getElementById('undoSliceBtn');
+        if (undoBtn) undoBtn.style.display = 'inline-flex';
         document.getElementById('sliceModal').classList.remove('open');
+
+        const truncated = targetIndices.length < points.length;
+        const rangeText = targetIndices.length === 1
+          ? `Pad ${targetIndices[0] + 1}`
+          : `Pad ${targetIndices[0] + 1}–${targetIndices[targetIndices.length - 1] + 1}`;
         showToast(
-          usedFallback
-            ? `未偵測到明顯尖峰，已改用等份切出 ${points.length} 段`
-            : `已切成 ${points.length} 段並分配至打擊板`
+          truncated
+            ? `已放入 ${rangeText}（達 ${MAX_PADS} 格上限，部分未放入）；點「復原切片」可還原`
+            : (usedFallback
+                ? `未偵測到明顯尖峰，已等份切出 ${targetIndices.length} 段至 ${rangeText}`
+                : `已切出 ${targetIndices.length} 段至 ${rangeText}（原本音色皆已保留）`)
         );
       }
 
@@ -3743,6 +3837,21 @@
       });
       document.getElementById('sliceMode').addEventListener('change', e => {
         document.getElementById('sliceThreshRow').style.display = e.target.value === 'transient' ? 'flex' : 'none';
+      });
+      document.getElementById('undoSliceBtn').addEventListener('click', undoLastSlice);
+      document.getElementById('sliceTargetMode').addEventListener('change', e => {
+        const hint = document.getElementById('sliceHintText');
+        if (!hint) return;
+        if (e.target.value === 'append') {
+          hint.style.color = 'var(--accent-emerald)';
+          hint.textContent = '不會覆蓋原本任何打擊板，原始完整錄音也會保留。';
+        } else if (e.target.value === 'empty') {
+          hint.style.color = 'var(--accent-cyan)';
+          hint.textContent = '會優先放進空白 Pad，空間不夠時再自動新增（最多 32 格）。';
+        } else {
+          hint.style.color = 'var(--accent-amber)';
+          hint.textContent = '注意：會從目前選中的 Pad 開始覆蓋後續打擊板（切完後仍可點「復原切片」）。';
+        }
       });
       document.getElementById('runSliceBtn').addEventListener('click', runAutoSlice);
 
