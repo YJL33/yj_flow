@@ -653,7 +653,7 @@
 
     .seq-header, .seq-row {
       display: grid;
-      grid-template-columns: 128px repeat(16, minmax(22px, 1fr));
+      grid-template-columns: 128px repeat(var(--seq-steps, 16), minmax(24px, 1fr));
       gap: 3px;
       align-items: center;
     }
@@ -1136,7 +1136,16 @@
               <button class="pat-btn" data-pat="2">C</button>
               <button class="pat-btn" data-pat="3">D</button>
             </div>
-            <div class="toggle-group">
+            <div class="toggle-group" style="align-items:center">
+              <span style="font-size:11px;color:var(--text-muted)">步數:</span>
+              <div class="bpm-box" style="height:28px">
+                <button id="stepMinusBtn" type="button" aria-label="減少步數" style="width:24px;font-size:13px">−</button>
+                <span id="stepCountLabel" style="min-width:26px;text-align:center;font-family:var(--font-mono);font-size:12px;font-weight:700;color:var(--accent-cyan)">16</span>
+                <button id="stepPlusBtn" type="button" aria-label="增加步數" style="width:24px;font-size:13px">+</button>
+              </div>
+              <button class="btn sm" data-set-steps="8" title="設為 8 格">8</button>
+              <button class="btn sm" data-set-steps="16" title="設為 16 格">16</button>
+              <button class="btn sm" data-set-steps="32" title="設為 32 格">32</button>
               <button id="songModeBtn" class="btn sm">切換為整首串接播放</button>
             </div>
           </div>
@@ -1332,6 +1341,9 @@
       ];
       const PAT_NAMES = ['A','B','C','D'];
       const MAX_PADS = 32;
+      const MIN_STEPS = 4;
+      const MAX_STEPS = 64;
+      let patternLengths = [16, 16, 16, 16];
       const DEFAULT_NAMES = [
         'Kick 808','Punch Kick','Snare','Clap',
         'CH Hat','OH Hat','Rimshot','Tom Low',
@@ -1446,6 +1458,29 @@
       let patterns = [];
       let stepOffsets = [];
 
+      function getPatternSteps(patIdx = currentPatternIdx) {
+        return clampNum(patternLengths[patIdx], MIN_STEPS, MAX_STEPS, 16);
+      }
+
+      function setPatternSteps(patIdx, newLen) {
+        const len = Math.round(clampNum(newLen, MIN_STEPS, MAX_STEPS, 16));
+        patternLengths[patIdx] = len;
+        for (let p = 0; p < pads.length; p++) {
+          if (!Array.isArray(patterns[patIdx][p])) patterns[patIdx][p] = [];
+          if (!Array.isArray(stepOffsets[patIdx][p])) stepOffsets[patIdx][p] = [];
+          while (patterns[patIdx][p].length < len) patterns[patIdx][p].push(false);
+          if (patterns[patIdx][p].length > len) patterns[patIdx][p].length = len;
+          while (stepOffsets[patIdx][p].length < len) stepOffsets[patIdx][p].push(0);
+          if (stepOffsets[patIdx][p].length > len) stepOffsets[patIdx][p].length = len;
+        }
+        if (patIdx === getActivePatternIndex() && currentStep >= len) {
+          currentStep = 0;
+        }
+        const lbl = document.getElementById('stepCountLabel');
+        if (lbl && patIdx === currentPatternIdx) lbl.textContent = len;
+        if (patIdx === currentPatternIdx) renderSequencer();
+      }
+
       function createEmptyPatterns() {
         return Array.from({ length: 4 }, () =>
           Array.from({ length: pads.length }, () => Array(16).fill(false))
@@ -1459,6 +1494,7 @@
       }
 
       function loadDefaultBeat() {
+        patternLengths = [16, 16, 16, 16];
         patterns = createEmptyPatterns();
         stepOffsets = createEmptyOffsets();
         // Pattern A: Lo-fi / Hip-hop groove
@@ -1997,8 +2033,9 @@
         const idx = pads.length;
         pads.push(createPadObject(idx, true));
         for (let pat = 0; pat < 4; pat++) {
-          patterns[pat].push(Array(16).fill(false));
-          stepOffsets[pat].push(Array(16).fill(0));
+          const st = getPatternSteps(pat);
+          patterns[pat].push(Array(st).fill(false));
+          stepOffsets[pat].push(Array(st).fill(0));
         }
         selectedPad = idx;
         renderPads();
@@ -2076,12 +2113,14 @@
 
           if (quantizeOn) {
             const stepShift = Math.round(deltaSec / secPer16th);
-            stepToWrite = (lastScheduledStep + stepShift + 16) % 16;
+            const stLen = getPatternSteps(patIdx);
+            stepToWrite = ((lastScheduledStep + stepShift) % stLen + stLen) % stLen;
             microOffset = 0;
           } else {
             const exactSteps = lastScheduledStep + deltaSec / secPer16th;
             const nearest = Math.round(exactSteps);
-            stepToWrite = ((nearest % 16) + 16) % 16;
+            const stLen = getPatternSteps(patIdx);
+            stepToWrite = ((nearest % stLen) + stLen) % stLen;
             microOffset = Math.max(-0.45, Math.min(0.45, exactSteps - nearest));
           }
 
@@ -2147,7 +2186,7 @@
         const secPer16th = (60.0 / bpm) / 4.0;
         nextNoteTime += secPer16th;
         currentStep++;
-        if (currentStep >= 16) {
+        if (currentStep >= getPatternSteps(getActivePatternIndex())) {
           currentStep = 0;
           if (songMode && songChain.length > 0) {
             chainPos = (chainPos + 1) % songChain.length;
@@ -2434,11 +2473,16 @@
         const grid = document.getElementById('seqGrid');
         grid.innerHTML = '';
         const pat = patterns[currentPatternIdx];
+        const steps = getPatternSteps(currentPatternIdx);
+        grid.style.setProperty('--seq-steps', steps);
+        grid.style.minWidth = `${Math.max(420, 128 + steps * 27)}px`;
+        const lbl = document.getElementById('stepCountLabel');
+        if (lbl) lbl.textContent = steps;
 
         const hdr = document.createElement('div');
         hdr.className = 'seq-header';
-        hdr.innerHTML = `<div style="font-size:10px;color:var(--text-muted);padding-left:6px;font-family:var(--font-mono)">樂段 ${PAT_NAMES[currentPatternIdx]} · 16 Steps</div>`;
-        for (let s = 0; s < 16; s++) {
+        hdr.innerHTML = `<div style="font-size:10px;color:var(--text-muted);padding-left:6px;font-family:var(--font-mono)">樂段 ${PAT_NAMES[currentPatternIdx]} · ${steps} Steps</div>`;
+        for (let s = 0; s < steps; s++) {
           const d = document.createElement('div');
           d.className = `seq-step-num${s % 4 === 0 ? ' beat' : ''}`;
           d.dataset.step = s;
@@ -2477,7 +2521,7 @@
           });
           row.appendChild(label);
 
-          for (let s = 0; s < 16; s++) {
+          for (let s = 0; s < steps; s++) {
             const cell = document.createElement('button');
             cell.type = 'button';
             cell.className = `step-cell${Math.floor(s / 4) % 2 === 1 ? ' beat-group' : ''}${pat[pIdx][s] ? ' on' : ''}`;
@@ -3176,7 +3220,8 @@
         const hasWetFx = fxState.reverb > 0.01 || fxState.delay > 0.01;
         const tailSec = includeTail ? (hasWetFx ? 2.2 : 0.6) : 0;
         const secPer16th = (60.0 / bpm) / 4.0;
-        const totalDur = chain.length * 16 * secPer16th + tailSec;
+        const totalSteps = chain.reduce((sum, patIdx) => sum + getPatternSteps(patIdx), 0);
+        const totalDur = totalSteps * secPer16th + tailSec;
         const sr = audioCtx ? audioCtx.sampleRate : 44100;
         const off = new OfflineAudioContext(2, Math.max(1, Math.ceil(totalDur * sr)), sr);
 
@@ -3230,9 +3275,11 @@
         offMaster.connect(offLimiter);
         offLimiter.connect(off.destination);
 
-        chain.forEach((patIdx, bar) => {
-          for (let s = 0; s < 16; s++) {
-            const baseTime = (bar * 16 + s) * secPer16th;
+        let stepCursor = 0;
+        chain.forEach((patIdx) => {
+          const st = getPatternSteps(patIdx);
+          for (let s = 0; s < st; s++) {
+            const baseTime = (stepCursor + s) * secPer16th;
             for (let p = 0; p < pads.length; p++) {
               if (patterns[patIdx][p] && patterns[patIdx][p][s]) {
                 const offFrac = quantizeOn ? 0 : (stepOffsets[patIdx][p][s] || 0);
@@ -3241,6 +3288,7 @@
               }
             }
           }
+          stepCursor += st;
         });
 
         try {
@@ -3305,6 +3353,7 @@
         const payload = {
           version: 3,
           padCount: pads.length,
+          patternLengths: [...patternLengths],
           bpm,
           masterVolume,
           currentPatternIdx,
@@ -3413,25 +3462,37 @@
           if (pads.length > desiredPads) pads.length = desiredPads;
           if (selectedPad >= pads.length) selectedPad = pads.length - 1;
 
+          patternLengths = Array.from({ length: 4 }, (_, pIdx) => {
+            if (Array.isArray(data.patternLengths) && Number.isFinite(data.patternLengths[pIdx])) {
+              return Math.round(clampNum(data.patternLengths[pIdx], MIN_STEPS, MAX_STEPS, 16));
+            }
+            const firstRow = Array.isArray(data.patterns) && Array.isArray(data.patterns[pIdx]) ? data.patterns[pIdx][0] : null;
+            if (Array.isArray(firstRow) && firstRow.length >= MIN_STEPS && firstRow.length <= MAX_STEPS) {
+              return firstRow.length;
+            }
+            return 16;
+          });
           if (Array.isArray(data.patterns) && data.patterns.length === 4) {
-            patterns = data.patterns.map(pat =>
-              Array.from({ length: pads.length }, (_, rIdx) => {
+            patterns = data.patterns.map((pat, pIdx) => {
+              const st = patternLengths[pIdx];
+              return Array.from({ length: pads.length }, (_, rIdx) => {
                 const row = Array.isArray(pat) ? pat[rIdx] : null;
-                return Array.isArray(row) && row.length === 16 ? row.map(Boolean) : Array(16).fill(false);
-              })
-            );
+                return Array.from({ length: st }, (_, sIdx) => !!(Array.isArray(row) && row[sIdx]));
+              });
+            });
           } else {
             patterns = createEmptyPatterns();
           }
           if (Array.isArray(data.stepOffsets) && data.stepOffsets.length === 4) {
-            stepOffsets = data.stepOffsets.map(pat =>
-              Array.from({ length: pads.length }, (_, rIdx) => {
+            stepOffsets = data.stepOffsets.map((pat, pIdx) => {
+              const st = patternLengths[pIdx];
+              return Array.from({ length: pads.length }, (_, rIdx) => {
                 const row = Array.isArray(pat) ? pat[rIdx] : null;
-                return Array.isArray(row) && row.length === 16
-                  ? row.map(v => clampNum(v, -0.45, 0.45, 0))
-                  : Array(16).fill(0);
-              })
-            );
+                return Array.from({ length: st }, (_, sIdx) =>
+                  Array.isArray(row) ? clampNum(row[sIdx], -0.45, 0.45, 0) : 0
+                );
+              });
+            });
           } else {
             stepOffsets = createEmptyOffsets();
           }
@@ -3687,6 +3748,7 @@
 
       // Duplicate Confirm Modal
       function executeDuplicate(nextIdx) {
+        patternLengths[nextIdx] = getPatternSteps(currentPatternIdx);
         patterns[nextIdx] = patterns[currentPatternIdx].map(row => [...row]);
         stepOffsets[nextIdx] = stepOffsets[currentPatternIdx].map(row => [...row]);
         currentPatternIdx = nextIdx;
@@ -3743,7 +3805,8 @@
       });
       document.getElementById('randHatBtn').addEventListener('click', () => {
         const pat = patterns[currentPatternIdx];
-        for (let s = 0; s < 16; s++) {
+        const st = getPatternSteps(currentPatternIdx);
+        for (let s = 0; s < st; s++) {
           pat[4][s] = Math.random() < (s % 2 === 0 ? 0.78 : 0.35);
           pat[5][s] = s % 4 === 2 && Math.random() < 0.45;
           stepOffsets[currentPatternIdx][4][s] = 0;
@@ -3753,10 +3816,22 @@
         showToast('已產生隨機 Hi-Hat 節奏');
       });
       document.getElementById('clearPatBtn').addEventListener('click', () => {
-        patterns[currentPatternIdx] = Array.from({ length: pads.length }, () => Array(16).fill(false));
-        stepOffsets[currentPatternIdx] = Array.from({ length: pads.length }, () => Array(16).fill(0));
+        const st = getPatternSteps(currentPatternIdx);
+        patterns[currentPatternIdx] = Array.from({ length: pads.length }, () => Array(st).fill(false));
+        stepOffsets[currentPatternIdx] = Array.from({ length: pads.length }, () => Array(st).fill(0));
         renderSequencer();
         showToast(`已清空樂段 ${PAT_NAMES[currentPatternIdx]}`);
+      });
+      document.getElementById('stepMinusBtn').addEventListener('click', () => {
+        setPatternSteps(currentPatternIdx, getPatternSteps(currentPatternIdx) - 1);
+      });
+      document.getElementById('stepPlusBtn').addEventListener('click', () => {
+        setPatternSteps(currentPatternIdx, getPatternSteps(currentPatternIdx) + 1);
+      });
+      document.querySelectorAll('[data-set-steps]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          setPatternSteps(currentPatternIdx, parseInt(btn.dataset.setSteps, 10));
+        });
       });
       document.getElementById('songModeBtn').addEventListener('click', e => {
         songMode = !songMode;
